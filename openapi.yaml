@@ -1,0 +1,625 @@
+openapi: 3.1.0
+info:
+  title: Housr API
+  version: "1.0.0"
+  summary: Property management API with hourly-expiring bearer token authentication.
+  description: |
+    This API provides endpoints for managing properties in the Housr platform. It issues an hourly-expiring bearer token via HTTP Basic Auth for secure access. Unless otherwise noted, all endpoints require `Authorization: Bearer <token>` over HTTPS.
+
+    ## Endpoints
+
+    ### Health Check
+    - `GET /health-check` - Check API service availability (no authentication required)
+
+    ### Authentication
+    - `POST /auth/token` - Obtain a bearer token using HTTP Basic Auth
+      - Token expires in 1 hour by default
+      - Token provides access based on client credentials and associated scopes
+
+    ### Properties
+    - `GET /get-property/{propertyId}` - Retrieve a property by ID
+      - Requires bearer token authentication
+    - `POST /create-property` - Create a new property record
+      - Requires `properties:write` scope
+      - Accepts JSON or form-encoded data
+      - Supports image URLs as array or comma-separated string
+    - `PATCH /update-property/{propertyId}` - Update an existing property
+      - Requires `properties:write` scope
+      - Server enforces ownership/permissions
+      - Provide only fields you wish to change
+    - `DELETE /delete-property/{propertyId}` - Delete a property
+      - Requires `properties:delete` scope
+      - Server enforces ownership/permissions
+
+    ## Authentication
+    - Obtain a token with Basic Auth to `/auth/token`.
+    - Token expires in 1 hour by default.
+    - Use the token in subsequent requests: `Authorization: Bearer <token>`
+
+    ## Error Responses
+    All error responses follow the `application/problem+json` format with a `response` field containing the error message. Validation errors include an additional `errors` object with field-specific error arrays.
+
+servers:
+  - url: https://v2.api.uk.housr.com
+    description: Production
+  - url: https://v2.staging.api.uk.housr.com
+    description: Sandbox
+
+tags:
+  - name: Auth
+  - name: Properties
+  - name: Health Check
+
+paths:
+  /health-check:
+    get:
+      tags: [Health Check]
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+              examples:
+                ok:
+                  value: { status: "ok" }
+        "503":
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  message: { type: string }
+              examples:
+                unavailable:
+                  value: { status: "error", message: "Service temporarily unavailable" }
+  /auth/token:
+    post:
+      tags: [Auth]
+      summary: Get bearer token
+      description: |
+        Issue a short-lived bearer token for API authentication. The token expires after 1 hour 
+        and provides access to the Housr API based on your client credentials and associated scopes.
+      security:
+        - basicAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  expires_at: { type: string, format: date-time }
+              examples:
+                success:
+                  value:
+                    access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+                    expires_at: "2024-01-15T14:30:00Z"
+        "429":
+          description: Rate limit exceeded
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema: { type: integer }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                rate_limit:
+                  value: { response: "Rate limit exceeded. Please try again later." }
+  /create-property:
+    post:
+      tags: [Properties]
+      summary: Create a property
+      description: >
+        Creates a new property record
+      security:
+        - bearerAuth: []
+      x-required-scopes: ["properties:write"]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PropertyCreate"
+            examples:
+              json-array:
+                value:
+                  title: "Spacious 4-bed near campus"
+                  description: "Modern kitchen, large garden."
+                  address: "12 Oxford Road"
+                  city: "Manchester"
+                  images:
+                    - "https://cdn.example.com/img/1.jpg"
+                    - "https://cdn.example.com/img/2.jpg"
+                  price_pw: 180
+                  bedrooms: 4
+                  bathrooms: 2
+                  postcode: "M13 9PL"
+                  number_available: 1
+                  lat: 53.467
+                  lng: -2.233
+                  deposit: 200
+              csv-images:
+                value:
+                  title: "Studio flat"
+                  description: "Bills included."
+                  address: "2A King St"
+                  city: "Leeds"
+                  images: "https://cdn.x/1.jpg, https://cdn.x/2.jpg"
+                  price_pw: 145
+                  bedrooms: 1
+                  bathrooms: 1
+                  postcode: "LS1 2AB"
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/PropertyCreateFormCompatible"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PropertyCreateResponse"
+              examples:
+                created:
+                  value:
+                    { propertyId: 12345, message: "Property successfully uploaded" }
+        "400":
+          description: Bad request
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                bad_request:
+                  value: { response: "Invalid JSON in request body" }
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                unauthorized:
+                  value: { response: "Missing or invalid authentication token" }
+        "422":
+          description: Validation errors
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/ValidationProblem" }
+              examples:
+                validation_error:
+                  value:
+                    response: "Validation failed"
+                    errors:
+                      title: ["Title cannot be empty"]
+                      price_pw: ["Price must be a positive number"]
+  /get-property/{propertyId}:
+    get:
+      tags: [Properties]
+      summary: Get a property
+      description: >
+        Retrieves a property by its ID.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PropertyId"
+      responses:
+        "200":
+          description: Property found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Property"
+              examples:
+                found:
+                  value:
+                    propertyId: 12345
+                    title: "Spacious 4-bed near campus"
+                    description: "Modern kitchen, large garden."
+                    address: "12 Oxford Road"
+                    city: "Manchester"
+                    images:
+                      - "https://cdn.example.com/img/1.jpg"
+                      - "https://cdn.example.com/img/2.jpg"
+                    price_pw: 180
+                    bedrooms: 4
+                    bathrooms: 2
+                    postcode: "M13 9PL"
+                    lat: 53.467
+                    lng: -2.233
+                    deposit: 200
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                unauthorized:
+                  value: { response: "Missing or invalid authentication token" }
+        "404":
+          description: Property not found
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                not_found:
+                  value: { response: "Property with ID 12345 not found" }
+  /update-property/{propertyId}:
+    patch:
+      tags: [Properties]
+      summary: Update a property
+      description: >
+        Updates an existing property. Server enforces ownership/permissions.
+        Provide only the fields you wish to change. `images` accepts CSV string or array.
+      security:
+        - bearerAuth: []
+      x-required-scopes: ["properties:write"]
+      parameters:
+        - $ref: "#/components/parameters/PropertyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PropertyUpdate"
+            examples:
+              update-example:
+                value:
+                  title: "Updated title"
+                  price_pw: 175.00
+                  images:
+                    - "https://cdn.example.com/new1.jpg"
+                    - "https://cdn.example.com/new2.jpg"
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/PropertyUpdateFormCompatible"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+              examples:
+                ok:
+                  value: { message: "Property successfully updated" }
+        "400":
+          description: Bad request
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                bad_request:
+                  value: { response: "Invalid JSON in request body" }
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                unauthorized:
+                  value: { response: "Missing or invalid authentication token" }
+        "403":
+          description: Authenticated but not allowed
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                forbidden:
+                  value: { response: "You do not have permission to perform this action" }
+        "404":
+          description: Resource not found
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                not_found:
+                  value: { response: "Property with ID 12345 not found" }
+        "422":
+          description: Validation errors
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/ValidationProblem" }
+              examples:
+                validation_error:
+                  value:
+                    response: "Validation failed"
+                    errors:
+                      title: ["Title cannot be empty"]
+                      price_pw: ["Price must be a positive integer"]
+  /delete-property/{propertyId}:
+    delete:
+      tags: [Properties]
+      summary: Delete a property
+      description: >
+        Deletes the property associated with the given ID.
+      security:
+        - bearerAuth: []
+      x-required-scopes: ["properties:delete"]
+      parameters:
+        - $ref: "#/components/parameters/PropertyId"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+              examples:
+                ok:
+                  value: { message: "Property successfully deleted" }
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                unauthorized:
+                  value: { response: "Missing or invalid authentication token" }
+        "403":
+          description: Authenticated but not allowed
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                forbidden:
+                  value: { response: "You do not have permission to perform this action" }
+        "404":
+          description: Resource not found
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              examples:
+                not_found:
+                  value: { response: "Property with ID 12345 not found" }
+components:
+  securitySchemes:
+    basicAuth:
+      type: http
+      scheme: basic
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    Page:
+      in: query
+      name: page
+      schema: { type: integer, minimum: 1, default: 1 }
+    PerPage:
+      in: query
+      name: per_page
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    Sort:
+      in: query
+      name: sort
+      schema: { type: string }
+      description: e.g. `sort=title,-created_at`
+    PropertyId:
+      in: path
+      name: propertyId
+      required: true
+      schema: { type: integer, format: int64 }
+      description: ID of the property
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Forbidden:
+      description: Authenticated but not allowed
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    BadRequest:
+      description: Bad request
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unprocessable:
+      description: Validation errors
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/ValidationProblem" }
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+
+  schemas:
+    MessageResponse:
+      type: object
+      properties:
+        message: { type: string }
+
+    PropertyCreateResponse:
+      type: object
+      properties:
+        propertyId:
+          type: integer
+          format: int64
+        message:
+          type: string
+
+    Property:
+      allOf:
+        - $ref: "#/components/schemas/PropertyBase"
+        - type: object
+          properties:
+            propertyId:
+              type: integer
+              format: int64
+
+    PropertyBase:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string }
+        address: { type: string }
+        city: { type: string }
+        images:
+          type: array
+          items: { type: string, format: uri }
+          description: Array of image URLs, each their own comma-separated string
+        price_pw:
+          type: integer
+          description: Weekly price as a string to preserve precision
+        bedrooms: { type: integer, minimum: 0 }
+        bathrooms: { type: integer, minimum: 0 }
+        postcode: { type: string }
+        lat:
+          type: number
+          format: double
+          nullable: true
+        lng:
+          type: number
+          format: double
+          nullable: true
+        deposit:
+          type: integer
+          default: 0
+          description: Defaults to 0 if not supplied
+
+    PropertyCreate:
+      allOf:
+        - $ref: "#/components/schemas/PropertyBase"
+        - type: object
+          required:
+            - title
+            - description
+            - address
+            - city
+            - images
+            - price_pw
+            - bedrooms
+            - bathrooms
+            - postcode
+            - lat
+            - lng
+            - deposit
+
+    PropertyUpdate:
+      allOf:
+        - $ref: "#/components/schemas/PropertyBase"
+        - type: object
+          description: Send only fields to modify
+
+    PropertyCreateFormCompatible:
+      type: object
+      required:
+        - title
+        - description
+        - address
+        - city
+        - images
+        - price_pw
+        - bedrooms
+        - bathrooms
+        - postcode
+        - lat
+        - lng
+        - deposit
+      properties:
+        title: { type: string }
+        description: { type: string }
+        address: { type: string }
+        city: { type: string }
+        images: { type: string, description: Comma-separated image URLs }
+        price_pw: { type: integer }
+        bedrooms: { type: integer }
+        bathrooms: { type: integer }
+        postcode: { type: string }
+        lat: { type: number, format: double }
+        lng: { type: number, format: double }
+        deposit: { type: integer, default: 0 }
+    PropertyUpdateFormCompatible:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string }
+        address: { type: string }
+        city: { type: string }
+        images: { type: string, description: Comma-separated image URLs }
+        price_pw: { type: integer }
+        bedrooms: { type: integer }
+        bathrooms: { type: integer }
+        postcode: { type: string }
+        lat: { type: number, format: double }
+        lng: { type: number, format: double }
+        deposit: { type: integer }
+    Money:
+      type: object
+      properties:
+        amount:
+          type: integer
+        currency:
+          type: string
+          example: GBP
+    Location:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        address: { type: string }
+        city: { type: string }
+        postal_code: { type: string }
+        lat: { type: number, format: double }
+        lng: { type: number, format: double }
+    Category:
+      type: object
+      properties:
+        id: { type: string }
+        category_name: { type: string }
+    PaginationMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        per_page: { type: integer }
+        total: { type: integer }
+        total_pages: { type: integer }
+    Problem:
+      type: object
+      properties:
+        response: { type: "string" }
+    ValidationProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          properties:
+            errors:
+              type: object
+              additionalProperties:
+                type: array
+                items: { type: string }
+
+security:
+  - bearerAuth: []
